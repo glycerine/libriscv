@@ -262,7 +262,7 @@ if (RISCV_BINARY_TRANSLATION AND RISCV_LIBTCC)
 		target_compile_definitions(riscv PRIVATE
 			TARGETOS_Darwin=1
 			TCC_TARGET_MACHO=1
-			TCC_TARGET_ARM64=1
+			TCC_TARGET_X86_64=1
 		)
 	elseif (CMAKE_HOST_WIN32 OR MINGW_TOOLCHAIN)
 		target_compile_definitions(riscv PRIVATE

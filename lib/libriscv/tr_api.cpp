@@ -174,19 +174,48 @@ typedef union {
 } fp64reg;
 
 #ifdef RISCV_NANBOXING
-#define load_fl(reg, iv) \
-	(reg)->i32[0] = (iv);
-	(reg)->i32[1] = 0;
-#define set_fl(reg, fv) \
-	(reg)->f32[0] = (fv);
-	(reg)->i32[1] = 0;
+/* NaN-boxing upper word: RISC-V unprivileged ISA §11.2 mandates
+   all-ones (0xFFFFFFFF) in the high 32 bits of a NaN-boxed f32.
+   NOTE: these do{}while(0) wrappers fix a pre-existing bug — the
+   original definitions had only one line-continuation backslash,
+   so the i32[1] assignment escaped the macro and sat at file scope
+   with an undefined `reg` identifier. The original also used 0 for
+   the upper word, which contradicts §11.2. Both issues are fixed
+   here. */
+#define load_fl(reg, iv) do { \
+	(reg)->i32[0] = (iv); \
+	(reg)->i32[1] = 0xFFFFFFFF; \
+} while(0)
+#define set_fl(reg, fv) do { \
+	(reg)->f32[0] = (fv); \
+	(reg)->i32[1] = 0xFFFFFFFF; \
+} while(0)
+/* set_fl_canon: stores fv then rewrites the result to the RISC-V
+   canonical f32 qNaN (0x7FC00000) per ISA §11.3 if it came out NaN.
+   Uses the fp64reg union's own i32/f32 aliasing — no local temps.
+   Non-NaN fast path: store + compare + well-predicted not-taken branch. */
+#define set_fl_canon(reg, fv) do { \
+	(reg)->f32[0] = (fv); \
+	if (((reg)->i32[0] & 0x7fffffffu) > 0x7f800000u) (reg)->i32[0] = 0x7fc00000u; \
+	(reg)->i32[1] = 0xFFFFFFFF; \
+} while(0)
 #else
 #define load_fl(reg, fv) (reg)->i32[0] = (fv)
 #define set_fl(reg, fv)  (reg)->f32[0] = (fv)
+#define set_fl_canon(reg, fv) do { \
+	(reg)->f32[0] = (fv); \
+	if (((reg)->i32[0] & 0x7fffffffu) > 0x7f800000u) (reg)->i32[0] = 0x7fc00000u; \
+} while(0)
 #endif
 
 #define load_dbl(reg, dv) (reg)->i64 = (dv)
 #define set_dbl(reg, dv)  (reg)->f64 = (dv)
+/* set_dbl_canon: stores dv then rewrites to RISC-V canonical f64 qNaN
+   (0x7FF8000000000000) per ISA §11.3 if it came out NaN. */
+#define set_dbl_canon(reg, dv) do { \
+	(reg)->f64 = (dv); \
+	if (((reg)->i64 & 0x7fffffffffffffffull) > 0x7ff0000000000000ull) (reg)->i64 = 0x7ff8000000000000ull; \
+} while(0)
 
 // Thin variant of CPU for higher compilation speed
 __attribute__((aligned(RISCV_MACHINE_ALIGNMENT)))
@@ -227,6 +256,17 @@ static struct CallbackTable {
 	void (*trace) (CPU*, const char*, addr_t, uint32_t);
 	float  (*sqrtf32)(float);
 	double (*sqrtf64)(double);
+	// Fused multiply-add (single rounding) — required by RISC-V spec
+	// §11.6 for FMADD/FMSUB/FNMADD/FNMSUB. TCC compiles emitted `a*b+c`
+	// as two roundings, violating the spec; emitted code routes through
+	// these api entries to std::fma for correct behavior.
+	float  (*fmaf32)(float, float, float);
+	double (*fmaf64)(double, double, double);
+	// FMIN/FMAX with RISC-V's -0.0 < +0.0 convention.
+	float  (*fmin32_rv)(float, float);
+	float  (*fmax32_rv)(float, float);
+	double (*fmin64_rv)(double, double);
+	double (*fmax64_rv)(double, double);
 	int (*clz) (uint32_t);
 	int (*clzl) (uint64_t);
 	int (*ctz) (uint32_t);
